@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '17 18 * * *'
+    - cron: '45 17 * * *'
       timezone: Europe/Paris
   workflow_dispatch:
 concurrency:
