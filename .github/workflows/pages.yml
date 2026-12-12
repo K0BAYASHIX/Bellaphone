@@ -1,0 +1,57 @@
+name: Vérifier et publier Bellaphone
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 18 * * *'
+      timezone: Europe/Paris
+  workflow_dispatch:
+concurrency:
+  group: bellaphone-pages
+  cancel-in-progress: false
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Vérifier le patch et les captures
+        id: update
+        run: |
+          node scripts/check.cjs
+          if node scripts/captures.cjs site --check; then
+            echo 'Captures déjà disponibles'
+          else
+            rc=$?
+            if [[ "$rc" != 2 ]]; then exit "$rc"; fi
+            npx playwright-core install --with-deps chromium
+            node scripts/captures.cjs site
+          fi
+          if [[ -n "$(git status --porcelain -- site)" || "$GITHUB_EVENT_NAME" != schedule ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          git add -- site data
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Mettre à jour le relevé Bellaphone'
+            git push
+          fi
+      - uses: actions/configure-pages@v5
+        if: steps.update.outputs.publish == 'true'
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.update.outputs.publish == 'true'
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment
+        if: steps.update.outputs.publish == 'true'

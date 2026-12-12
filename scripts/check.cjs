@@ -1,0 +1,130 @@
+const fs = require('node:fs/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const exec = promisify(execFile);
+const get = async url => JSON.parse((await exec(process.platform === 'win32' ? 'curl.exe' : 'curl', ['-fsSL','--retry','2','--max-time','20',url], {maxBuffer:8000000})).stdout);
+const api = 'https://api.dofusdb.fr/';
+const game = 'https://api.dofusdu.de/dofus3/v1/meta/version';
+const marker = /<script type="application\/json" id="patch-archive">([^<]+)<\/script>/;
+const index = 'site/index.html';
+const rawFile = 'data/verified-dofusdb.json';
+const normalize = s => (s || '').replace(/\s+/g,' ').trim();
+const numberOrder = (a,b) => a.localeCompare(b,undefined,{numeric:true});
+const dateParis = date => new Intl.DateTimeFormat('fr-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(date));
+const disposable = new Set(['_id','m_id','createdAt','updatedAt','effectUid']);
+function comparable(value){
+ if(Array.isArray(value))return value.map(comparable);
+ if(!value||typeof value!=='object')return value;
+ return Object.fromEntries(Object.keys(value).sort().filter(key=>!disposable.has(key)).map(key=>[key,comparable(value[key])]));
+}
+const equal=(a,b)=>JSON.stringify(comparable(a))===JSON.stringify(comparable(b));
+async function query(route,field,ids,select=[]){
+ const url=new URL(api+route);
+ for(const id of ids)url.searchParams.append(field+'[$in][]',id);
+ for(const key of select)url.searchParams.append('$select[]',key);
+ url.searchParams.set('$limit','50');
+ const result=[];
+ do {
+  url.searchParams.set('$skip',String(result.length));
+  const page=await get(url.href);
+  if(!page.data?.length)throw Error('Couverture DofusDB incomplète : '+route);
+  result.push(...page.data);
+  if(result.length>=page.total)return result;
+ } while(true);
+}
+async function load(previous,version){
+ const ids=Object.values(previous.ids);
+ const batches=[];
+ for(let i=0;i<ids.length;i+=9)batches.push(ids.slice(i,i+9));
+ const [spells,levels]=await Promise.all([
+  Promise.all(batches.map(batch=>query('spells','id',batch,['id','name','description','spellLevels']))).then(x=>x.flat()),
+  Promise.all(batches.map(batch=>query('spell-levels','spellId',batch))).then(x=>x.flat())
+ ]);
+ if(await get(api+'version')!==version||spells.length!==ids.length)throw Error('Version ou couverture modifiée pendant le relevé.');
+ const active=new Set(spells.flatMap(spell=>spell.spellLevels));
+ const ranks=levels.filter(rank=>active.has(rank.id));
+ if(new Set(ranks.map(rank=>rank.id)).size!==active.size)throw Error('Rangs actifs incomplets.');
+ return {version,ids:previous.ids,spells,levels:ranks};
+}
+function field(lines,pattern,value){
+ const at=lines.findIndex(text=>pattern.test(text));
+ if(at>=0)lines.splice(at,1,...(value?[value]:[]));
+ else if(value)lines.push(value);
+}
+function compareRank(spell,grade,previous,current){
+ const left=structuredClone(previous),right=structuredClone(current);
+ const handled=['apCost','minRange','range','criticalHitProbability','minCastInterval','minPlayerLevel','maxCastPerTurn','maxCastPerTarget','castTestLos'];
+ for(const key of handled){delete left[key];delete right[key];}
+ for(const [column,key] of [[2,'effects'],[3,'criticalEffect']]){
+  const oldAura=left[key].find(effect=>effect.effectId===432);
+  const newAura=right[key].find(effect=>effect.effectId===432);
+  if(oldAura&&newAura&&oldAura.diceSide!==newAura.diceSide){
+   const at=grade[column].findIndex(value=>/^\+\d+ Taille d'aura/.test(value));
+   if(at>=0){
+    grade[column][at]=grade[column][at].replace(/^\+\d+/,'+'+newAura.diceSide);
+    oldAura.diceSide=newAura.diceSide;
+   }
+  }
+ }
+ if(!equal(left,right))return false;
+ const po=current.minRange===current.range?String(current.range):current.minRange+' à '+current.range;
+ const conditions=[
+  [['apCost'],/^\d+ PA$/,current.apCost+' PA'],
+  [['minRange','range'],/^Portée /,'Portée '+po],
+  [['criticalHitProbability'],/^Critique /,current.criticalHitProbability?'Critique '+current.criticalHitProbability+' %':''],
+  [['minCastInterval'],/^Relance : /,current.minCastInterval?'Relance : '+current.minCastInterval+' tours':''],
+  [['maxCastPerTurn'],/lancers? par tour$/,current.maxCastPerTurn?current.maxCastPerTurn+' lancers par tour':''],
+  [['maxCastPerTarget'],/lancers? par cible$/,current.maxCastPerTarget?current.maxCastPerTarget+' lancers par cible':''],
+  [['castTestLos'],/ligne de vue$/i,current.castTestLos?'Ligne de vue':'Sans ligne de vue']
+ ];
+ for(const [keys,pattern,value] of conditions)if(keys.some(key=>previous[key]!==current[key]))field(grade[1],pattern,value);
+ if(previous.minPlayerLevel!==current.minPlayerLevel)grade[0]='(niv. '+current.minPlayerLevel+')';
+ return true;
+}
+async function main(){
+ const [version,release,html,rawText]=await Promise.all([get(api+'version'),get(game),fs.readFile(index,'utf8'),fs.readFile(rawFile,'utf8')]);
+ if(release.release!=='main'||release.version!==version||!/^\d+\.\d+(?:\.\d+)*$/.test(version))throw Error('Les deux sources de version ne concordent pas.');
+ const archive=JSON.parse(html.match(marker)[1]);
+ const previous=JSON.parse(rawText);
+ const latest=archive.snapshots.at(-1);
+ const now=dateParis(Date.now());
+ const statusFile='data/verification.json';
+ const status=await fs.readFile(statusFile,'utf8').then(JSON.parse).catch(()=>null);
+ if(!status||status.month!==now.slice(0,7)||status.version!==version)await fs.writeFile(statusFile,JSON.stringify({month:now.slice(0,7),date:now,version},null,2)+'\n');
+ if(numberOrder(version,latest.version)<=0){console.log('Version déjà vérifiée : '+version);return;}
+ if(previous.version!==latest.version)throw Error('Relevé brut de référence incompatible.');
+ const date=dateParis(release.update_stamp);
+ const current=await load(previous,version);
+ const spells=structuredClone(latest.spells);
+ const unresolved=[];
+ for(const spell of spells){
+  const id=previous.ids[spell.id];
+  const before=previous.spells.find(row=>row.id===id);
+  const after=current.spells.find(row=>row.id===id);
+  if(!before||!after||before.spellLevels.length!==after.spellLevels.length||after.spellLevels.length!==spell.grades.length){unresolved.push(spell.name+' · rangs');continue;}
+  if(normalize(before.description.fr)!==normalize(after.description.fr))spell.description=normalize(after.description.fr);
+  if(normalize(before.name.fr)!==normalize(after.name.fr))unresolved.push(spell.name+' · nom');
+  for(const [i,grade] of spell.grades.entries()){
+   const oldRank=previous.levels.find(row=>row.id===before.spellLevels[i]);
+   const newRank=current.levels.find(row=>row.id===after.spellLevels[i]);
+   if(!oldRank||!newRank||!compareRank(spell,grade,oldRank,newRank))unresolved.push(spell.name+' · rang '+(i+1));
+  }
+ }
+ const oldEntry=archive.patches.find(row=>row.version===version);
+ const entry=oldEntry||{version,date,url:'https://www.dofus.com/fr/mmorpg/actualites/maj',source:'DofusDB',sourceUrl:api+'version',observedVersion:true};
+ if(!oldEntry)archive.patches.push(entry);
+ if(unresolved.length){
+  entry.status='pending';
+  entry.review=unresolved;
+  console.log('Version '+version+' repérée. Données à éclaircir : '+unresolved.join(', '));
+ }else{
+  entry.status=equal(spells,latest.spells)?'unchanged':'verified';
+  delete entry.review;
+  archive.snapshots.push({schema:1,version,date:entry.date,observed:now,source:'DofusDB',spells});
+  await fs.writeFile(rawFile,JSON.stringify(current)+'\n');
+  console.log('Comparatif versionné validé : '+version);
+ }
+ const next=html.replace(marker,()=>'<script type="application/json" id="patch-archive">'+JSON.stringify(archive).replace(/</g,'\\u003c')+'</script>');
+ if(next!==html)await fs.writeFile(index,next);
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});
