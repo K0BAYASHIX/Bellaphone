@@ -191,7 +191,7 @@
  .history-favorite-marker{color:#ffe0a2;font-size:.95rem}
  .history-filters button.history-favorites{margin-left:auto}
  @media(max-width:600px){#catalogue-view .toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}#catalogue-view .toolbar label:first-child{grid-column:auto}#cards .spell-favorite{width:21px;height:21px;font-size:.9rem;top:.2rem;right:.2rem}#cards .spell-card .spell-name,#cards .spell-card .spell-meta{padding-right:17px}}
- </style></head><body><script>(()=>{
+ </style><style>.patch-header-actions .check-updates{border:1px solid #785f45;background:#2d251e;border-radius:4px;padding:.32rem .55rem;font-size:.81rem;text-align:center;text-decoration:none}.patch-header-actions .check-updates:hover,.patch-header-actions .check-updates:focus-visible{border-color:#bb9b70;background:#3a2e24}</style></head><body><script>(()=>{
  const key='bellaphone-favoris-v1';
  let picked=new Set();
  try{
@@ -1902,6 +1902,14 @@
   if(title){title.tabIndex=-1;title.focus({preventScroll:true});}
  });
  actions.append(shortcut);
+ const checkUpdates=document.createElement('a');
+ checkUpdates.className='check-updates';
+ checkUpdates.href='https://github.com/Wohlstandy/Bellaphone/actions/workflows/pages.yml';
+ checkUpdates.target='_blank';
+ checkUpdates.rel='noopener';
+ checkUpdates.textContent='Vérifier les mises à jour';
+ checkUpdates.title='Sur GitHub, clique sur Run workflow pour lancer la vérification.';
+ actions.append(checkUpdates);
  if(verified){
   const official=document.createElement('a');
   official.href=verified.url;
