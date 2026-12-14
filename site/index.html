@@ -191,7 +191,7 @@
  .history-favorite-marker{color:#ffe0a2;font-size:.95rem}
  .history-filters button.history-favorites{margin-left:auto}
  @media(max-width:600px){#catalogue-view .toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}#catalogue-view .toolbar label:first-child{grid-column:auto}#cards .spell-favorite{width:21px;height:21px;font-size:.9rem;top:.2rem;right:.2rem}#cards .spell-card .spell-name,#cards .spell-card .spell-meta{padding-right:17px}}
- </style><style>.patch-header-actions .check-updates{border:1px solid #785f45;background:#2d251e;border-radius:4px;padding:.32rem .55rem;font-size:.81rem;text-align:center;text-decoration:none}.patch-header-actions .check-updates:hover,.patch-header-actions .check-updates:focus-visible{border-color:#bb9b70;background:#3a2e24}</style></head><body><script>(()=>{
+ </style><style>.patch-header-actions .check-updates{border:1px solid #785f45;background:#2d251e;border-radius:4px;padding:.32rem .55rem;font-size:.81rem;text-align:center;text-decoration:none}.patch-header-actions .check-updates:hover,.patch-header-actions .check-updates:focus-visible{border-color:#bb9b70;background:#3a2e24}</style><style>.check-update-status{max-width:23ch;text-align:right;font-size:.73rem;color:#cfc1ad;line-height:1.25}</style></head><body><script>(()=>{
  const key='bellaphone-favoris-v1';
  let picked=new Set();
  try{
@@ -1902,14 +1902,53 @@
   if(title){title.tabIndex=-1;title.focus({preventScroll:true});}
  });
  actions.append(shortcut);
- const checkUpdates=document.createElement('a');
+ const checkUpdates=document.createElement('button');
+ checkUpdates.type='button';
  checkUpdates.className='check-updates';
- checkUpdates.href='https://github.com/Wohlstandy/Bellaphone/actions/workflows/pages.yml';
- checkUpdates.target='_blank';
- checkUpdates.rel='noopener';
  checkUpdates.textContent='Vérifier les mises à jour';
- checkUpdates.title='Sur GitHub, clique sur Run workflow pour lancer la vérification.';
- actions.append(checkUpdates);
+ const checkStatus=document.createElement('small');
+ checkStatus.className='check-update-status';
+ checkStatus.setAttribute('role','status');
+ checkStatus.hidden=true;
+ const showCheck=message=>{
+  checkStatus.textContent=message;
+  checkStatus.hidden=!message;
+ };
+ const get=async(url,format)=>{
+  const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(9000)});
+  if(!response.ok)throw Error('Source indisponible');
+  return response[format]();
+ };
+ async function checkForUpdate(manual){
+  if(checkUpdates.disabled)return;
+  checkUpdates.disabled=true;
+  if(manual)showCheck('Vérification en cours…');
+  try{
+   const freshUrl=new URL(location.href);
+   freshUrl.hash='';
+   freshUrl.searchParams.set('maj',String(Date.now()));
+   const html=await get(freshUrl,'text');
+   const published=new DOMParser().parseFromString(html,'text/html').getElementById('patch-archive');
+   if(published&&published.textContent!==document.getElementById('patch-archive').textContent){
+    showCheck('Mise à jour disponible. Rechargement…');
+    location.replace(freshUrl);
+    return;
+   }
+   const [db,game]=await Promise.all([
+    get('https://api.dofusdb.fr/version','json'),
+    get('https://api.dofusdu.de/dofus3/v1/meta/version','json')
+   ]);
+   if(game.release!=='main'||db!==game.version){
+    showCheck('Les sources ne concordent pas encore.');
+   }else if(db.localeCompare(archive.snapshots.at(-1).version,undefined,{numeric:true})>0){
+    showCheck('Version '+db+' détectée. Publication après vérification par GitHub.');
+   }else if(manual)showCheck('Catalogue à jour · '+db);
+  }catch{if(manual)showCheck('Vérification indisponible pour le moment.');}
+  finally{checkUpdates.disabled=false;}
+ }
+ checkUpdates.addEventListener('click',()=>checkForUpdate(true));
+ actions.append(checkUpdates,checkStatus);
+ if(location.protocol==='https:')window.addEventListener('load',()=>checkForUpdate(false),{once:true});
  if(verified){
   const official=document.createElement('a');
   official.href=verified.url;
