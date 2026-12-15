@@ -1,8 +1,5 @@
 name: Vérifier Bellaphone le mardi
 on:
-  schedule:
-    - cron: '30 11 * * 2'
-      timezone: Europe/Paris
   workflow_dispatch:
 permissions:
   contents: write
