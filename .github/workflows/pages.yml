@@ -6,6 +6,7 @@ on:
     - cron: '45 17 * * *'
       timezone: Europe/Paris
   workflow_dispatch:
+  workflow_call:
 concurrency:
   group: bellaphone-pages
   cancel-in-progress: false
