@@ -83,7 +83,15 @@ function compareRank(spell,grade,previous,current){
 }
 async function main(){
  const [version,release,html,rawText]=await Promise.all([get(api+'version'),get(game),fs.readFile(index,'utf8'),fs.readFile(rawFile,'utf8')]);
- if(release.release!=='main'||release.version!==version||!/^\d+\.\d+(?:\.\d+)*$/.test(version))throw Error('Les deux sources de version ne concordent pas.');
+ if(typeof version!=='string'||!/^\d+\.\d+(?:\.\d+)*$/.test(version)||release.release!=='main'||typeof release.version!=='string'){
+  throw Error('Les sources ne retournent pas une version PC exploitable.');
+ }
+ if(release.version!==version){
+  const note='Sources en cours de synchronisation : DofusDB '+version+', Dofusdude '+release.version+'. Le dernier relevé vérifié est conservé.';
+  console.log(note);
+  if(process.env.GITHUB_STEP_SUMMARY)await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,note+'\n');
+  return;
+ }
  const archive=JSON.parse(html.match(marker)[1]);
  const previous=JSON.parse(rawText);
  const latest=archive.snapshots.at(-1);
