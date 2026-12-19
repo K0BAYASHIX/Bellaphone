@@ -4,6 +4,8 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
+const { changes: gameplayChanges } = require('../site/history.js');
+const { formattedEffect } = require('./effect-values.cjs');
 
 const exec = promisify(execFile);
 const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
@@ -107,7 +109,6 @@ function collect(spells, levels, ids) {
 }
 
 async function getGraph(version, directory, ids) {
-  const file = `site/effets-indirects/${version}.json`;
   const [spells, levels, definitions, states, language] = await Promise.all(['spells.json', 'spell_levels.json', 'effects.json', 'spell_states.json', 'fr.json'].map(name => download(version, name, directory)));
   const graph = collect(records(spells), records(levels), ids);
   graph.schema = 3;
@@ -131,8 +132,6 @@ async function getGraph(version, directory, ids) {
     const state = stateById.get(id);
     return [id, { ...state, label: language.entries[state.nameId] || `État ${id}` }];
   }));
-  await fs.mkdir('site/effets-indirects', { recursive: true });
-  await fs.writeFile(file, JSON.stringify(graph) + '\n');
   return graph;
 }
 
@@ -160,6 +159,7 @@ async function verifyLive(graph, version) {
   for (const rank of Object.values(graph.levels)) {
     const row = live.get(rank.id);
     if(rankFields.some(field=>rank[field]!==row[field]))throw Error(`Écart client/DofusDB sur les conditions du sort ${rank.spellId}, rang ${rank.grade}.`);
+    if(Boolean(rank.m_flags&64)!==Boolean(row.rangeCanBeBoosted))throw Error(`Type de portée divergent : ${rank.spellId}, rang ${rank.grade}.`);
     for (const column of ['effects','criticalEffect']) {
       if (JSON.stringify(rank[column].Array.map(normalize)) !== JSON.stringify(row[column].map(normalize))) throw Error(`Écart client/DofusDB sur les effets du sort ${rank.spellId}, rang ${rank.grade}.`);
     }
@@ -210,6 +210,67 @@ function indirectSignatures(graph, root, ranks) {
   });
 }
 
+function verifiedSecondaryValues(graphs, rootIds) {
+  const candidates=new Map();
+  for(let i=1;i<graphs.length;i++){
+    const before=graphs[i-1],after=graphs[i];
+    for(const rank of Object.values(after.levels)){
+      const previous=before.levels[rank.id];
+      if(!previous||rootIds.has(rank.spellId)||Object.values(auraSpells).includes(rank.spellId))continue;
+      for(const column of ['effects','criticalEffect']){
+        if(previous[column].Array.length!==rank[column].Array.length)continue;
+        for(const [index,effect] of rank[column].Array.entries()){
+          const old=previous[column].Array[index];
+          const from=formattedEffect(old),to=formattedEffect(effect);
+          if(!from||!to||from===to||old.actionId!==effect.actionId)continue;
+          // A numeric value is attributable only when the action, target and trigger are identical.
+          if(changedFields(old,effect).some(field=>!['diceNum','diceSide','duration'].includes(field)))continue;
+          candidates.set(`${rank.id}:${column}:${index}`,{rankId:rank.id,column,index,actionId:effect.actionId,reference:effect});
+        }
+      }
+    }
+  }
+  return [...candidates.values()].filter(candidate=>graphs.every(graph=>{
+    const effect=graph.levels[candidate.rankId]?.[candidate.column].Array[candidate.index];
+    return effect&&formattedEffect(effect)&&changedFields(candidate.reference,effect).every(field=>['diceNum','diceSide','duration'].includes(field));
+  }));
+}
+
+function executedRanks(graph, rankId) {
+  const visited=new Set();
+  const castActions=new Set([1160,792,2160,2960]);
+  function visit(id){
+    if(visited.has(id)||!graph.levels[id])return;
+    visited.add(id);
+    for(const effect of effects(graph.levels[id])){
+      if(!castActions.has(effect.actionId))continue;
+      const spell=graph.spells[effect.diceNum];
+      if(!spell)continue;
+      const ranks=spell.spellLevels.Array.filter(child=>graph.levels[child]?.grade===effect.diceSide);
+      for(const child of ranks.length?ranks:spell.spellLevels.Array.length===1?spell.spellLevels.Array:[])visit(child);
+    }
+  }
+  visit(rankId);
+  return visited;
+}
+
+function secondaryValues(graph, rootRank, candidates) {
+  const reached=executedRanks(graph,rootRank);
+  const values={normal:[],critical:[]};
+  for(const candidate of candidates){
+    if(!reached.has(candidate.rankId))continue;
+    const rank=graph.levels[candidate.rankId];
+    const effect=rank[candidate.column].Array[candidate.index];
+    if(!effect||effect.actionId!==candidate.actionId)continue;
+    const text=formattedEffect(effect);
+    if(!text)continue;
+    const name=graph.spells[rank.spellId].adminName||graph.names[rank.spellId]?.name||'Effet déclenché';
+    const target=candidate.column==='criticalEffect'?'critical':'normal';
+    values[target].push(`${name} : ${text}`);
+  }
+  return values;
+}
+
 async function main() {
   const html = await fs.readFile('site/index.html', 'utf8');
   const archive = JSON.parse(html.match(marker)[1]);
@@ -219,11 +280,18 @@ async function main() {
   try {
     const snapshots = archive.snapshots.filter(snapshot => snapshot.version === '3.8' || /^\d+\.\d+\.\d+\.\d+$/.test(snapshot.version));
     const graphs = [];
+    let previousLatestGraph;
     for (const snapshot of snapshots) {
       const sourceVersion = snapshot.version === '3.8' ? '3.8.2.5' : snapshot.version;
       const file = `site/effets-indirects/${sourceVersion}.json`;
       let graph;
-      if (snapshot === snapshots.at(-1)) graph = await getGraph(sourceVersion, directory, ids);
+      if (snapshot === snapshots.at(-1)) {
+        previousLatestGraph=await fs.readFile(file,'utf8').then(JSON.parse).catch(error=>{
+          if(error.code!=='ENOENT')throw error;
+          return null;
+        });
+        graph = await getGraph(sourceVersion, directory, ids);
+      }
       else graph = await fs.readFile(file, 'utf8').then(JSON.parse).catch(async error => {
         if (error.code !== 'ENOENT') throw error;
         return getGraph(sourceVersion, directory, ids);
@@ -235,22 +303,42 @@ async function main() {
       const currentVersion = await getJson('https://api.dofusdb.fr/version');
       const release = await getJson('https://api.dofusdu.de/dofus3/v1/meta/version');
       if (currentVersion === release.version && release.release === 'main') {
-        if (currentVersion === snapshots.at(-1).version) await verifyLive(graphs.at(-1), currentVersion);
+        if (currentVersion === snapshots.at(-1).version) {
+          const currentGraph=graphs.at(-1);
+          let reason='';
+          try{await verifyLive(currentGraph,currentVersion);}
+          catch(error){
+            if(!previousLatestGraph||!/^Écart client\/DofusDB|^Type de portée divergent/.test(error.message))throw error;
+            reason=error.message;
+          }
+          if(previousLatestGraph&&previousLatestGraph.schema===currentGraph.schema&&['spells','levels','states','definitions','names'].some(section=>changedFields(previousLatestGraph[section],currentGraph[section]).length))reason||='Données du client modifiées sans nouvelle version.';
+          if(reason&&previousLatestGraph){
+            const date=new Intl.DateTimeFormat('fr-CA',{timeZone:'Europe/Paris',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+            let pending=archive.patches.find(row=>row.version===currentVersion&&row.date===date&&row.status==='pending'&&row.reason==='same-version');
+            if(!pending){pending={version:currentVersion,date,url:'https://www.dofus.com/fr/mmorpg/actualites/maj',status:'pending',reason:'same-version',review:[]};archive.patches.push(pending);}
+            pending.review=[...new Set([...(pending.review||[]),reason])];
+            graphs[graphs.length-1]=previousLatestGraph;
+            console.log('Relevé précédent conservé : '+reason);
+          }
+        }
         else {
           const pending = archive.patches.find(row => row.version === currentVersion && row.status === 'pending');
           if (pending) {
             const graph = await getGraph(currentVersion, directory, ids);
             await verifyLive(graph, currentVersion);
             pending.indirectAudit = `effets-indirects/${currentVersion}.json`;
+            await fs.mkdir('site/effets-indirects',{recursive:true});
+            await fs.writeFile(`site/${pending.indirectAudit}`,JSON.stringify(graph)+'\n');
             const previous = graphs.at(-1);
             const modified = Object.entries(graph.levels).filter(([id, rank]) => changedFields(previous.levels[id], rank).length).map(([id]) => Number(id));
             const affected = Object.entries(graph.roots).filter(([, ranks]) => ranks.some(rank => rank.some(id => modified.includes(id)))).map(([key]) => snapshots.at(-1).spells.find(spell => spell.id === key)?.name || key);
             pending.review = [...new Set([...(pending.review || []), ...affected.map(name => `${name} · effets et dépendances à vérifier`)])];
           }
         }
-      }
+      }else if(previousLatestGraph)graphs[graphs.length-1]=previousLatestGraph;
     }
     // Collect changes over every captured version, then display both sides on their existing snapshots.
+    const secondaryCandidates=verifiedSecondaryValues(graphs,new Set(Object.values(ids)));
     const changes = new Map();
     for (let i = 1; i < graphs.length; i++) {
       const before = graphs[i - 1];
@@ -278,7 +366,7 @@ async function main() {
       }
       const auraModified = Object.values(auraSpells).some(id => JSON.stringify(before.spells[id]?.spellLevels.Array.map(rank => before.levels[rank])) !== JSON.stringify(after.spells[id]?.spellLevels.Array.map(rank => after.levels[rank])));
       if (modified || auraModified) {
-        const patch = archive.patches.find(row => row.version === snapshots[i].version);
+        const patch = archive.patches.find(row => row.status !== 'pending' && row.version === snapshots[i].version && row.date === snapshots[i].date);
         if (patch) {
           if (patch.status === 'unchanged') patch.status = 'verified';
           patch.indirectSource = graphs[i].source;
@@ -289,8 +377,14 @@ async function main() {
     for (const [i, snapshot] of snapshots.entries()) {
       const graph = graphs[i];
       snapshot.indirectSummary = {};
+      snapshot.rankMetadata = {};
       for (const spell of snapshot.spells) {
         const root = ids[spell.id];
+        snapshot.rankMetadata[spell.id] = (graph.roots[spell.id] || []).map(reached => {
+          const rank=graph.levels[reached[0]];
+          const secondary=secondaryValues(graph,rank.id,secondaryCandidates);
+          return {rangeType:rank.m_flags&64?'Modifiable':'Fixe',initialCooldown:rank.initialCooldown,secondary};
+        });
         snapshot.indirectSummary[spell.id] = indirectSignatures(graph, root, graph.roots[spell.id] || []);
         for (const [gradeIndex, grade] of spell.grades.entries()) {
           for (const column of [2, 3]) grade[column] = grade[column].filter(line => !line.startsWith(prefix) && !line.startsWith('Aura · '));
@@ -303,6 +397,10 @@ async function main() {
       await fs.writeFile(`site/effets-indirects/${sourceVersion}.json`, JSON.stringify(graph) + '\n');
       snapshot.indirectAudit = `effets-indirects/${sourceVersion}.json`;
       snapshot.indirectVersion = sourceVersion;
+    }
+    for(let i=1;i<snapshots.length;i++){
+      const patch=archive.patches.find(row=>row.status!=='pending'&&row.version===snapshots[i].version&&row.date===snapshots[i].date);
+      if(patch?.status==='unchanged'&&gameplayChanges(snapshots[i-1],snapshots[i]).length)patch.status='verified';
     }
     console.log(`${changes.size} paramètres indirects modifiés entre les relevés.`);
     const next = html.replace(marker, () => '<script type="application/json" id="patch-archive">' + JSON.stringify(archive).replace(/</g, '\\u003c') + '</script>');

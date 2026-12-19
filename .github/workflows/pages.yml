@@ -24,6 +24,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: node --test scripts/history.test.cjs
       - name: Vérifier le patch et les captures
         id: update
         run: |

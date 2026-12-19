@@ -47,7 +47,8 @@ const clean=name=>name.replace(/[<>:"/\\|?*]/g,'-');
   const browser=await chromium.launch({executablePath:process.platform==='win32'?'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe':undefined,args:['--disable-gpu']});
   try{
    const page=await browser.newPage({viewport:{width:720,height:1300},deviceScaleFactor:1});
-   await page.setContent(original);
+   const historyScript=await fs.readFile(path.join(root,'history.js'),'utf8');
+   await page.setContent(original.replace(/<script src="history\.js[^\"]*"><\/script>/,()=>'<script>'+historyScript.replace(/<\/script/gi,'<\\/script')+'</script>'));
    const attrs=await page.locator('#cards article').evaluateAll(cards=>Object.fromEntries(cards.map(card=>[card.dataset.name,{
     icon:card.querySelector('.spell-card img')?.src,
     tint:card.querySelector('.spell-card').style.getPropertyValue('--spell-tint'),

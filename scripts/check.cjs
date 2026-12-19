@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const {formattedEffect}=require('./effect-values.cjs');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
@@ -51,20 +52,34 @@ function field(lines,pattern,value){
  if(at>=0)lines.splice(at,1,...(value?[value]:[]));
  else if(value)lines.push(value);
 }
+function reconcileNumericEffects(lines, before, after){
+ if(before.length!==after.length)return;
+ for(const [index,oldEffect] of before.entries()){
+  const newEffect=after[index];
+  if(equal(oldEffect,newEffect)||oldEffect.effectId!==newEffect.effectId)continue;
+  const oldText=formattedEffect(oldEffect),newText=formattedEffect(newEffect);
+  if(!oldText||!newText||oldText===newText)continue;
+  const fields=['diceNum','diceSide','duration'];
+  const normalized=structuredClone(oldEffect);
+  for(const key of fields)normalized[key]=newEffect[key];
+  if(!equal(normalized,newEffect))continue;
+  const matches=lines.map((text,i)=>normalize(text)===normalize(oldText)?i:-1).filter(i=>i>=0);
+  if(matches.length!==1)continue;
+  lines[matches[0]]=newText;
+  before[index]=normalized;
+ }
+}
 function compareRank(spell,grade,previous,current){
  const left=structuredClone(previous),right=structuredClone(current);
- const handled=['apCost','minRange','range','criticalHitProbability','minCastInterval','minPlayerLevel','maxCastPerTurn','maxCastPerTarget','castTestLos'];
+ const handled=['apCost','minRange','range','criticalHitProbability','minCastInterval','minPlayerLevel','maxCastPerTurn','maxCastPerTarget','castTestLos','castInLine','needFreeCell','needTakenCell','rangeCanBeBoosted','initialCooldown','maxGlobalCastPerTurn','maxGlobalCastPerTarget'];
  for(const key of handled){delete left[key];delete right[key];}
+ const knownFlags=1|4|8|16|64;
+ const flagFields=[['castInLine',1],['castTestLos',4],['needFreeCell',8],['needTakenCell',16],['rangeCanBeBoosted',64]];
+ if([previous,current].some(rank=>flagFields.some(([key,mask])=>Boolean(rank.m_flags&mask)!==Boolean(rank[key]))))return false;
+ left.m_flags&=~knownFlags;
+ right.m_flags&=~knownFlags;
  for(const [column,key] of [[2,'effects'],[3,'criticalEffect']]){
-  const oldAura=left[key].find(effect=>effect.effectId===432);
-  const newAura=right[key].find(effect=>effect.effectId===432);
-  if(oldAura&&newAura&&oldAura.diceSide!==newAura.diceSide){
-   const at=grade[column].findIndex(value=>/^\+\d+ Taille d'aura/.test(value));
-   if(at>=0){
-    grade[column][at]=grade[column][at].replace(/^\+\d+/,'+'+newAura.diceSide);
-    oldAura.diceSide=newAura.diceSide;
-   }
-  }
+  reconcileNumericEffects(grade[column],left[key],right[key]);
  }
  if(!equal(left,right))return false;
  const po=current.minRange===current.range?String(current.range):current.minRange+' à '+current.range;
@@ -75,7 +90,12 @@ function compareRank(spell,grade,previous,current){
   [['minCastInterval'],/^Relance : /,current.minCastInterval?'Relance : '+current.minCastInterval+' tours':''],
   [['maxCastPerTurn'],/lancers? par tour$/,current.maxCastPerTurn?current.maxCastPerTurn+' lancers par tour':''],
   [['maxCastPerTarget'],/lancers? par cible$/,current.maxCastPerTarget?current.maxCastPerTarget+' lancers par cible':''],
-  [['castTestLos'],/ligne de vue$/i,current.castTestLos?'Ligne de vue':'Sans ligne de vue']
+  [['castTestLos'],/ligne de vue$/i,current.castTestLos?'Ligne de vue':'Sans ligne de vue'],
+  [['castInLine'],/^Lancer en ligne$/,current.castInLine?'Lancer en ligne':''],
+  [['needFreeCell'],/^Case libre$/,current.needFreeCell?'Case libre':''],
+  [['needTakenCell'],/^Case occupée$/,current.needTakenCell?'Case occupée':''],
+  [['maxGlobalCastPerTurn'],/^Limite globale par tour :/,current.maxGlobalCastPerTurn?'Limite globale par tour : '+current.maxGlobalCastPerTurn:''],
+  [['maxGlobalCastPerTarget'],/^Limite globale par cible :/,current.maxGlobalCastPerTarget?'Limite globale par cible : '+current.maxGlobalCastPerTarget:'']
  ];
  for(const [keys,pattern,value] of conditions)if(keys.some(key=>previous[key]!==current[key]))field(grade[1],pattern,value);
  if(previous.minPlayerLevel!==current.minPlayerLevel)grade[0]='(niv. '+current.minPlayerLevel+')';
@@ -107,7 +127,16 @@ async function main(){
     return !old||!equal(old.spellLevels,spell.spellLevels)||old.description.fr!==spell.description.fr||old.name.fr!==spell.name.fr;
    });
    const ranks=current.levels.filter(rank=>!equal(previous.levels.find(row=>row.id===rank.id),rank));
-   if(changed.length||ranks.length)throw Error('Données françaises ou rangs modifiés sans changement de version : '+[...changed.map(row=>row.name.fr),...ranks.map(row=>row.spellId+' / '+row.id)].join(', '));
+   if(changed.length||ranks.length){
+    const review=[...changed.map(row=>row.name.fr),...ranks.map(row=>row.spellId+' / '+row.id)];
+    const pending=archive.patches.find(row=>row.version===version&&row.date===now&&row.status==='pending'&&row.reason==='same-version');
+    const entry=pending||{version,date:now,url:'https://www.dofus.com/fr/mmorpg/actualites/maj',status:'pending',reason:'same-version'};
+    entry.review=review;
+    if(!pending)archive.patches.push(entry);
+    await fs.writeFile(index,html.replace(marker,()=>'<script type="application/json" id="patch-archive">'+JSON.stringify(archive).replace(/</g,'\\u003c')+'</script>'));
+    console.log('Données modifiées sans nouvelle version. Relevé précédent conservé : '+review.join(', '));
+    return;
+   }
    console.log('Relevé direct vérifié à nouveau : '+current.spells.length+' sorts et '+current.levels.length+' rangs.');
   }
   return;
