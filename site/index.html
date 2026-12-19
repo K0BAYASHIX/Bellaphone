@@ -1299,7 +1299,7 @@
   document.addEventListener('bellaphone-favorites',()=>{index=0;show()});
   document.addEventListener('DOMContentLoaded',show,{once:true});
   show();
- })();</script><script src="history.js?v=2"></script><script>(()=>{
+ })();</script><script src="history.js?v=3"></script><script>(()=>{
  const main=document.querySelector('main');
  const heading=main.querySelector('h1');
  heading.textContent='Bellaphone';
@@ -1552,7 +1552,6 @@
  const byDate=(a,b)=>a.date.localeCompare(b.date)||a.version.localeCompare(b.version,undefined,{numeric:true});
  const patches=[...archive.patches].sort(byDate);
  const verified=patches.filter(p=>p.status==='verified'||p.status==='unchanged').at(-1);
- const pending=patches.filter(p=>p.status==='pending'&&(!verified||byDate(p,verified)>0||p.reason==='same-version'&&p.version===verified.version&&p.date>=verified.date)).at(-1);
  const date=value=>value.split('-').reverse().join('/');
  const main=document.querySelector('main');
  const heading=main.querySelector('h1');
@@ -1590,12 +1589,6 @@
  const countText=document.createElement('p');
  countText.textContent=verified?(count?count+' sort'+(count===1?' modifié en jeu':'s modifiés en jeu'):'Aucun changement concret confirmé en jeu.'):'Sortie du patch · valeurs relevées le '+date(archive.snapshots[0].observed)+'.';
  text.append(countText);
- if(pending){
-  const note=document.createElement('p');
-  note.className='patch-pending';
-  note.textContent='DOFUS '+pending.version+' · relevé en attente de vérification';
-  text.append(note);
- }
  const actions=document.createElement('div');
  actions.className='patch-header-actions';
  const shortcut=document.createElement('button');

@@ -193,24 +193,20 @@
 
     function renderTimeline() {
       timeline.replaceChildren();
-      const records = snapshots.map((snapshot, index) => ({ snapshot, index, patch: archive.patches.find(item => item.status !== 'pending' && item.version === snapshot.version && item.date === snapshot.date) }));
-      for (const item of archive.patches.filter(patch => patch.status==='pending'||!snapshots.some(snapshot => snapshot.version === patch.version && snapshot.date === patch.date))) records.push({ patch: item, index: -1 });
-      records.sort((a, b) => (b.snapshot?.date || b.patch.date).localeCompare(a.snapshot?.date || a.patch.date) || (b.snapshot?.version || b.patch.version).localeCompare(a.snapshot?.version || a.patch.version, undefined, { numeric: true }));
+      const records = snapshots.map((snapshot, index) => ({ snapshot, index, patch: archive.patches.find(item => item.status !== 'pending' && item.version === snapshot.version && item.date === snapshot.date) })).reverse();
       for (const record of records) {
         const { snapshot, patch, index } = record;
         const item = element('li');
-        const version = snapshot?.version || patch.version;
-        const timestamp = snapshot?.date || patch.date;
+        const version = snapshot.version;
+        const timestamp = snapshot.date;
         const count = index > 0 ? changes(snapshots[index - 1], snapshot).length : 0;
-        const label = index === 0 ? `Référence${snapshot.observed ? ` · relevé ${date(snapshot.observed)}` : ''}` : index < 0 ? 'Relevé en attente' : count ? `${count} sort${count > 1 ? 's' : ''} modifié${count > 1 ? 's' : ''}` : 'Aucun changement confirmé';
-        const face = index < 0 ? element('div', undefined, 'history-version-card pending') : button('', () => {
+        const label = index === 0 ? `Référence${snapshot.observed ? ` · relevé ${date(snapshot.observed)}` : ''}` : count ? `${count} sort${count > 1 ? 's' : ''} modifié${count > 1 ? 's' : ''}` : 'Aucun changement confirmé';
+        const face = button('', () => {
           mode = count ? 'changes' : 'all';category = 'all';query = '';search.value = '';
           selectVersions(index === 0 ? 0 : index - 1, index === 0 ? snapshots.length - 1 : index);
         }, 'history-version-card');
-        if (index >= 0) {
-          face.setAttribute('aria-pressed', String(index === afterIndex));
-          if (index === beforeIndex) face.dataset.before = 'true';
-        }
+        face.setAttribute('aria-pressed', String(index === afterIndex));
+        if (index === beforeIndex) face.dataset.before = 'true';
         const top = element('div', undefined, 'history-version-top');
         top.append(element('strong', `DOFUS ${version}`), element('time', date(timestamp)));
         face.append(top, element('small', label));
