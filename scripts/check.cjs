@@ -99,7 +99,19 @@ async function main(){
  const statusFile='data/verification.json';
  const status=await fs.readFile(statusFile,'utf8').then(JSON.parse).catch(()=>null);
  if(!status||status.month!==now.slice(0,7)||status.version!==version)await fs.writeFile(statusFile,JSON.stringify({month:now.slice(0,7),date:now,version},null,2)+'\n');
- if(numberOrder(version,latest.version)<=0){console.log('Version déjà vérifiée : '+version);return;}
+ if(numberOrder(version,latest.version)<=0){
+  if(version===latest.version){
+   const current=await load(previous,version);
+   const changed=current.spells.filter(spell=>{
+    const old=previous.spells.find(row=>row.id===spell.id);
+    return !old||!equal(old.spellLevels,spell.spellLevels)||old.description.fr!==spell.description.fr||old.name.fr!==spell.name.fr;
+   });
+   const ranks=current.levels.filter(rank=>!equal(previous.levels.find(row=>row.id===rank.id),rank));
+   if(changed.length||ranks.length)throw Error('Données françaises ou rangs modifiés sans changement de version : '+[...changed.map(row=>row.name.fr),...ranks.map(row=>row.spellId+' / '+row.id)].join(', '));
+   console.log('Relevé direct vérifié à nouveau : '+current.spells.length+' sorts et '+current.levels.length+' rangs.');
+  }
+  return;
+ }
  if(previous.version!==latest.version)throw Error('Relevé brut de référence incompatible.');
  const date=dateParis(release.update_stamp);
  const current=await load(previous,version);

@@ -28,13 +28,14 @@ jobs:
         id: update
         run: |
           node scripts/check.cjs
-          if node scripts/captures.cjs site --check; then
+          node scripts/indirect.cjs
+          if node scripts/captures.cjs site --all --check; then
             echo 'Captures déjà disponibles'
           else
             rc=$?
             if [[ "$rc" != 2 ]]; then exit "$rc"; fi
             npx playwright-core install --with-deps chromium
-            node scripts/captures.cjs site
+            node scripts/captures.cjs site --all
           fi
           if [[ -n "$(git status --porcelain -- site)" || "$GITHUB_EVENT_NAME" != schedule ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bellaphone — Effets et conditions détaillés</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111;color:#e9e7e4;font:15px/1.5 system-ui,sans-serif}main{max-width:1280px;margin:auto;padding:28px}a{color:#d8b784}header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:26px;margin:12px 0}h2{font-size:19px;margin:0 0 8px}h3{font-size:16px;margin:12px 0 6px}p{color:#bdb9b4}select{font:inherit;background:#1a1a1c;color:inherit;border:1px solid #5b5144;padding:8px 12px;border-radius:4px}label{display:flex;gap:12px;align-items:center}details{border:1px solid #393630;background:#1b1b1d;border-radius:6px;margin:10px 0;padding:13px}summary{cursor:pointer;font-weight:600;color:#e6c18a}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid #373638}th{background:#242224}td{overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:#c7c1b6}.table{overflow:auto}.tag{color:#b8ae9d;font-size:13px}button{font:inherit;background:#272320;color:inherit;border:1px solid #685740;padding:8px;border-radius:4px}.controls{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}.error{color:#f3a5a5}
+</style>
+</head>
+<body><main>
+<header><a href="../">← Catalogue Bellaphone</a><a id="download" download>Données complètes (JSON)</a><a id="source" target="_blank" rel="noopener">Source versionnée</a></header>
+<h1 id="title">Effets et conditions détaillés</h1>
+<p id="status">Chargement du relevé…</p>
+<div class="controls"><label>Rang <select id="rank"></select></label><button id="expand">Tout développer</button></div>
+<section id="results"></section>
+</main>
+<script>
+const query = new URLSearchParams(location.search);
+const version = query.get('version') || '';
+const root = query.get('sort') || '';
+const select = document.querySelector('#rank');
+const results = document.querySelector('#results');
+const status = document.querySelector('#status');
+const el = (tag, content) => {const node=document.createElement(tag);if(content!==undefined)node.textContent=content;return node;};
+const dispel = {1:'Dissipable',2:'Retiré à la mort',3:'Indissipable'};
+const format = value => value === undefined ? '—' : String(value);
+function renderEffects(graph, title, effects, container) {
+  if(!effects.length)return;
+  container.append(el('h3',title));
+  const wrap=el('div');wrap.className='table';
+  const table=el('table');const head=table.createTHead().insertRow();
+  for(const name of ['Effet client','Paramètres min / max / valeur','Durée','Cible','Déclencheur','Dissipation'])head.append(el('th',name));
+  const body=table.createTBody();
+  for(const effect of effects){
+    const row=body.insertRow();
+    for(const value of [graph.definitions[effect.actionId]?.label||`Effet ${effect.actionId}`,`${effect.diceNum} / ${effect.diceSide} / ${effect.value}`,effect.duration===-1?'Combat':effect.duration,effect.targetMask,effect.triggers,dispel[effect.dispellable]||effect.dispellable])row.append(el('td',format(value)));
+  }
+  wrap.append(table);container.append(wrap);
+}
+async function main(){
+  if(!/^\d+\.\d+\.\d+\.\d+$/.test(version))throw Error('Version inconnue.');
+  const response=await fetch(`${version}.json`);
+  if(!response.ok)throw Error('Relevé indisponible.');
+  const graph=await response.json();
+  const ranks=graph.roots[root];
+  if(!ranks?.length)throw Error('Sort introuvable.');
+  const rootName=graph.names[graph.levels[ranks[0][0]].spellId]?.name||root;
+  document.querySelector('#title').textContent=rootName+` · DOFUS ${version}`;
+  document.querySelector('#source').href=graph.source;
+  document.querySelector('#download').href=`${version}.json`;
+  ranks.forEach((_,i)=>{const option=el('option',`Rang ${i+1}`);option.value=i;select.append(option);});
+  function render(){
+    results.replaceChildren();
+    const rankIds=ranks[Number(select.value)];
+    status.textContent=`${rankIds.length} rangs de sorts directs ou reliés. Les paramètres et codes de ciblage sont ceux du client. `;
+    for(const [index,id] of rankIds.entries()){
+      const rank=graph.levels[id];const spell=graph.spells[rank.spellId];const name=graph.names[rank.spellId];
+      const section=el('details');section.open=index===0;
+      const heading=el('summary',`${name?.name||spell.adminName||'Sort'}${spell.adminName?' · '+spell.adminName:''} · Rang ${rank.grade} · ID ${rank.spellId}`);
+      section.append(heading);
+      if(name?.description)section.append(el('p',name.description));
+      section.append(el('p',`${rank.apCost} PA · ${rank.minRange}–${rank.range} PO · Relance ${rank.minCastInterval} · Critique ${rank.criticalHitProbability}%`));
+      renderEffects(graph,'Effets normaux',rank.effects.Array,section);
+      renderEffects(graph,'Effets critiques',rank.criticalEffect.Array,section);
+      const raw=el('details');raw.append(el('summary','Données complètes du rang et du sort'));
+      raw.append(el('pre',JSON.stringify({spell,rank},null,2)));section.append(raw);
+      results.append(section);
+    }
+  }
+  select.addEventListener('change',render);render();
+  document.querySelector('#expand').addEventListener('click',event=>{const open=event.target.textContent==='Tout développer';for(const section of results.children)section.open=open;event.target.textContent=open?'Tout réduire':'Tout développer';});
+}
+main().catch(error=>{status.className='error';status.textContent=error.message;});
+</script></body></html>

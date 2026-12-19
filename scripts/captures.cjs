@@ -11,7 +11,22 @@ const clean=name=>name.replace(/[<>:"/\\|?*]/g,'-');
  const pageFile=path.join(root,'index.html');
  const original=await fs.readFile(pageFile,'utf8');
  const archive=JSON.parse(original.match(marker)[1]);
- const snapshot=archive.snapshots.at(-1);
+ if(process.argv.includes('--all')){
+  const {spawnSync}=require('node:child_process');
+  let needsGeneration=false;
+  for(const entry of archive.snapshots.filter(row=>row.captures||row.indirectAudit&&row.version!=='3.8')){
+   const args=[__filename,root,'--version='+entry.version];
+   if(process.argv.includes('--check'))args.push('--check');
+   const result=spawnSync(process.execPath,args,{stdio:'inherit'});
+   if(result.status===2&&process.argv.includes('--check'))needsGeneration=true;
+   else if(result.status!==0)throw Error('Échec des captures '+entry.version);
+  }
+  if(needsGeneration)process.exitCode=2;
+  return;
+ }
+ const requestedVersion=process.argv.find(arg=>arg.startsWith('--version='))?.slice(10);
+ const snapshot=requestedVersion?archive.snapshots.find(row=>row.version===requestedVersion):archive.snapshots.at(-1);
+ if(!snapshot)throw Error('Relevé de captures introuvable : '+requestedVersion);
  if(archive.snapshots.length===1){console.log('Le relevé de référence dispose déjà de ses captures.');return;}
  const folder=['Captures actualisées','DOFUS '+snapshot.version+' - '+snapshot.date];
  const directory=path.join(root,...folder);
