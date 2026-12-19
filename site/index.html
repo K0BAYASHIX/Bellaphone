@@ -1368,7 +1368,7 @@
   filterResult.textContent=count===0?'Aucun changement correspondant.':count+' sort'+(count===1?' affiché':'s affichés');
   filterResult.hidden=type==='all'&&!query&&!favoritesOnly;
  }
- for(const [value,name] of [['all','Tous'],['pa','PA'],['portee','Portée'],['relance','Relance'],['effets','Effets'],['description','Descriptions']]){
+ for(const [value,name] of [['all','Tous'],['pa','PA'],['portee','Portée'],['relance','Relance'],['effets','Effets']]){
   const button=document.createElement('button');
   button.type='button';
   button.textContent=name;
@@ -1407,21 +1407,20 @@
  const validList=value=>Array.isArray(value)&&value.every(v=>typeof v==='string');
  const valid=s=>s&&s.schema===1&&typeof s.version==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s.date)&&Array.isArray(s.spells)&&s.spells.length>0&&new Set(s.spells.map(v=>v?.id)).size===s.spells.length&&s.spells.every(v=>v&&typeof v.id==='string'&&typeof v.name==='string'&&typeof v.description==='string'&&Array.isArray(v.grades)&&v.grades.length>0&&v.grades.every(g=>Array.isArray(g)&&g.length===4&&typeof g[0]==='string'&&g.slice(1).every(validList)));
  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const gameplayEffects=(spell,values)=>values.filter(value=>!/^Effet indirect · |^État \d+\b|^Enlève l'état \d+\b|^Réinitialise le compteur\b|^Enlève les effets du (?:rang du )?sort\b/i.test(value)).map(value=>{
+  if(spell.id==='sort-extension-du-territoire'&&/^\+(?:67|1000) Taille d'aura/.test(value))return value.replace(/^\+(?:67|1000) Taille d'aura/,'Étend la Bellaura à tout le terrain');
+  return value.replace(/^Aura · /,'').replace(/\(retiré à la mort\)/g,'(indissipable)');
+ });
  const changes=(previous,current)=>{
   const left=new Map(previous.spells.map(v=>[v.id,v]));
   const right=new Map(current.spells.map(v=>[v.id,v]));
   const result=[];
   for(const id of new Set([...left.keys(),...right.keys()])){
    const a=left.get(id),b=right.get(id);
-   const indirectBefore=previous.indirectSummary?.[id];
-   const indirectAfter=current.indirectSummary?.[id];
-   const indirectChanged=indirectBefore&&indirectAfter&&!equal(indirectBefore,indirectAfter);
-   if(equal(a,b)&&!indirectChanged)continue;
+   if(equal(a,b))continue;
    const text=[];
    if(!a||!b)text.push([a?'Fiche absente du nouveau relevé':'Fiche ajoutée au nouveau relevé']);
    else{
-    if(a.name!==b.name)text.push(['Nom',a.name,b.name]);
-    if(a.description!==b.description)text.push(['Description',a.description,b.description]);
     for(let i=0;i<Math.max(a.grades.length,b.grades.length);i++){
      const x=a.grades[i],y=b.grades[i];
      const rank='Rang '+(i+1);
@@ -1440,41 +1439,30 @@
      const rest=values=>values.filter(value=>!split.some(([, , pattern])=>pattern.test(value)));
      if(!equal(rest(x[1]),rest(y[1])))text.push([rank+' · Autres conditions',rest(x[1]).join(' · '),rest(y[1]).join(' · '),'other']);
      for(const [j,key] of [[2,'Effets'],[3,'Effets critiques']]){
-      if(!equal(x[j],y[j])){
-       const before=x[j].filter(value=>!y[j].includes(value));
-       const after=y[j].filter(value=>!x[j].includes(value));
-       text.push([rank+' · '+key,(before.length||after.length?before:x[j]).join('\n'),(before.length||after.length?after:y[j]).join('\n'),'effets']);
-      }
+      const from=gameplayEffects(a,x[j]);
+      const to=gameplayEffects(b,y[j]);
+      const before=from.filter(value=>!to.includes(value));
+      const after=to.filter(value=>!from.includes(value));
+      if(before.length||after.length)text.push([rank+' · '+key,before.join('\n'),after.join('\n'),'effets']);
      }
     }
    }
-   if(indirectChanged){
-    const labels=new Set();
-    for(let i=0;i<Math.max(indirectBefore.length,indirectAfter.length);i++){
-     const before=indirectBefore[i]||{},after=indirectAfter[i]||{};
-     for(const label of new Set([...Object.keys(before),...Object.keys(after)]))if(before[label]!==after[label])labels.add(label);
-    }
-    const label=labels.has('Rebond')?(previous.version==='3.8.4.8'&&current.version==='3.8.4.9'?'Ciblage du rebond modifié':'Fonctionnement du rebond modifié'):'Fonctionnement secondaire ajusté';
-    text.push([label,undefined,undefined,'effets']);
-   }
-   result.push({id,name:(b||a).name,text,indirectChanged});
+   if(text.length)result.push({id,name:(b||a).name,text});
   }
   return result;
  };
+ window.bellaphoneGameplayChanges=changes;
  function render(){
   if(!latest)return;
   const from=snapshots[Number(picker.value)];
   const diffs=changes(from,latest);
   pane.replaceChildren();
-  status.textContent=label(from)+' → '+label(latest)+' · '+(diffs.length?diffs.length+' fiche'+(diffs.length===1?' différente':'s différentes'):'aucune différence dans les champs comparés');
-  const gameplay=diff=>diff.text.some(([field])=>field!=='Description');
-  const mechanics=diffs.filter(gameplay).length;
-  const descriptions=diffs.filter(diff=>diff.text.some(([field])=>field==='Description')).length;
-  summaryCounts.textContent=diffs.length?mechanics+' sort'+(mechanics===1?' avec une modification de valeurs':'s avec des modifications de valeurs')+' · '+descriptions+' description'+(descriptions===1?' modifiée':'s modifiées'):'';
-  summaryCounts.hidden=!diffs.length;
+  status.textContent=label(from)+' → '+label(latest)+' · '+(diffs.length?diffs.length+' sort'+(diffs.length===1?' modifié':'s modifiés'):'aucun changement concret confirmé en jeu');
+  summaryCounts.textContent='';
+  summaryCounts.hidden=true;
   const icons=new Map([...document.querySelectorAll('#cards article')].map(card=>[card.dataset.name,card.querySelector('.spell-card img')]));
   const favorite=diff=>Number(window.bellaphoneFavorites.has(diff.name));
-  const ordered=[...diffs].sort((a,b)=>favorite(b)-favorite(a)||Number(gameplay(b))-Number(gameplay(a))||a.name.localeCompare(b.name,'fr'));
+  const ordered=[...diffs].sort((a,b)=>favorite(b)-favorite(a)||a.name.localeCompare(b.name,'fr'));
   for(const [index,diff] of ordered.entries()){
    const details=document.createElement('details');
    const title=document.createElement('summary');
@@ -1483,9 +1471,9 @@
    if(favorite(diff)){const mark=document.createElement('span');mark.className='history-favorite-marker';mark.textContent='★';mark.title='Favori';title.append(mark);}
    if(icons.has(diff.name)&&icons.get(diff.name))title.prepend(icons.get(diff.name).cloneNode());
    const typeLabel=document.createElement('small');
-   typeLabel.textContent=diff.indirectChanged&&diff.text.every(([,before])=>before===undefined)?'Effet secondaire':gameplay(diff)?'Valeurs':'Description';
+   typeLabel.textContent='Valeurs';
    title.append(typeLabel);
-   details.open=gameplay(diff)&&!ordered.slice(0,index).some(gameplay);
+   details.open=index===0;
    details.append(title);
    for(const [field,before,after,kind] of diff.text){
     const row=document.createElement('div');
@@ -1505,12 +1493,6 @@
       row.append(value);
      }
     }
-    if(diff.name==='Extension du Territoire'&&field.endsWith('· Effets')&&/Taille d'aura/.test((before||'')+(after||''))){
-     const note=document.createElement('small');
-     note.className='history-tech-note';
-     note.textContent='Paramètre interne. Dans les deux relevés, la description indique que la Bellaura couvre tout le terrain pendant un tour.';
-     row.append(note);
-    }
     details.append(row);
    }
    const currentCard=[...document.querySelectorAll('#cards article')].find(article=>article.dataset.name===diff.name)?.querySelector('.spell-card');
@@ -1521,14 +1503,6 @@
     openSpell.textContent='Ouvrir la fiche actuelle';
     openSpell.addEventListener('click',()=>currentCard.click());
     details.append(openSpell);
-   }
-   if(diff.indirectChanged&&latest.indirectAudit){
-    const link=document.createElement('a');
-    link.className='history-current-spell';
-    link.textContent='Détails techniques du sort';
-    link.href='effets-indirects/index.html?version='+encodeURIComponent(latest.indirectVersion||latest.version)+'&sort='+encodeURIComponent(diff.id);
-    link.target='_blank';link.rel='noopener';
-    details.append(link);
    }
    pane.append(details);
   }
@@ -1593,7 +1567,9 @@
   title.textContent='DOFUS '+item.version;
   top.append(date,title);
   const p=document.createElement('p');
-  p.textContent=item.status==='verified'?'Relevé comparatif disponible. ':item.status==='unchanged'?'Aucune différence entre les relevés des sorts. ':'Patch publié · correspondance des données en cours de vérification. ';
+  const index=archive.snapshots.findIndex(snapshot=>snapshot.version===item.version&&snapshot.date===item.date);
+  const count=index>0?window.bellaphoneGameplayChanges(archive.snapshots[index-1],archive.snapshots[index]).length:0;
+  p.textContent=item.status==='pending'?'Patch publié · correspondance des données en cours de vérification. ':count?count+' sort'+(count===1?' modifié en jeu. ':'s modifiés en jeu. '):'Aucun changement concret confirmé en jeu. ';
   const link=document.createElement('a');
   link.href=item.url;
   link.textContent=item.observedVersion?'Index des notes Ankama':'Notes Ankama';
@@ -1617,7 +1593,7 @@
  for(const item of [versionInput,dateInput,fileInput])item.closest('label').hidden=true;
  saveButton.hidden=true;
  const description=panel.querySelectorAll('.history-box')[1].querySelector('p');
- description.textContent='Choisis deux relevés pour voir les différences par sort et par rang. Les nouveaux relevés vérifiés sont ajoutés automatiquement.';
+ description.textContent='Choisis deux relevés pour comparer les valeurs en jeu par sort et par rang.';
  let view=panel.querySelector('#auto-compare-to');
  if(!view){
   const label=document.createElement('label');
@@ -1903,13 +1879,9 @@
  text.append(label,version,time);
  const {snapshots}=archive;
  const current=snapshots.findIndex(snapshot=>snapshot.date===verified?.date&&snapshot.version===verified?.version);
- const before=current>0?snapshots[current-1].spells:[];
- const after=current>0?snapshots[current].spells:[];
- const left=new Map(before.map(spell=>[spell.id,spell]));
- const right=new Map(after.map(spell=>[spell.id,spell]));
- const count=[...new Set([...left.keys(),...right.keys()])].filter(id=>JSON.stringify(left.get(id))!==JSON.stringify(right.get(id))||JSON.stringify(snapshots[current-1]?.indirectSummary?.[id])!==JSON.stringify(snapshots[current]?.indirectSummary?.[id])).length;
+ const count=current>0?window.bellaphoneGameplayChanges(snapshots[current-1],snapshots[current]).length:0;
  const countText=document.createElement('p');
- countText.textContent=verified?(count?count+' sort'+(count===1?' modifié':'s modifiés'):verified.status==='unchanged'?'Aucune différence entre les relevés.':'Voir les différences dans l’historique.'):'Sortie du patch · valeurs relevées le '+date(archive.snapshots[0].observed)+'.';
+ countText.textContent=verified?(count?count+' sort'+(count===1?' modifié en jeu':'s modifiés en jeu'):'Aucun changement concret confirmé en jeu.'):'Sortie du patch · valeurs relevées le '+date(archive.snapshots[0].observed)+'.';
  text.append(countText);
  if(pending){
   const note=document.createElement('p');
