@@ -170,6 +170,20 @@
  #history .diff-row>strong{grid-column:1/-1;font-size:.83rem;color:#e8d8c2}
  #history .diff-row p{margin:0;padding:.45rem .52rem;font-size:.82rem;overflow-wrap:anywhere;border-radius:3px}
  #history .diff-row p strong{display:block;margin-bottom:.12rem;font-size:.72rem;color:#e0cfca}
+ #history .comparison-modes{display:flex;gap:.45rem;flex-wrap:wrap;margin:.8rem 0}
+ #history .comparison-modes button{width:auto;padding:.45rem .8rem}
+ #history .comparison-modes button[aria-pressed=true]{background:#352c21;color:#f4d6a6;border-color:#9c815b}
+ #history .comparison-selectors{display:grid;grid-template-columns:minmax(0,2fr) minmax(100px,1fr);gap:.65rem;margin:.75rem 0}
+ #history .comparison-selectors label{display:grid;gap:.25rem;font-size:.82rem;color:#cec7bd}
+ #history .comparison-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.85rem}
+ #history .comparison-table th,#history .comparison-table td{padding:.52rem .6rem;border:1px solid #3a383b;text-align:left;vertical-align:top;white-space:pre-line;overflow-wrap:anywhere}
+ #history .comparison-table thead th{background:#332c25;color:#edcf9f}
+ #history .comparison-table th:first-child{width:25%}
+ #history .comparison-table tbody th{background:#222123;color:#dfd7cc}
+ #history .comparison-table td{background:#19191b}
+ #history .comparison-table .gameplay-changed td:nth-child(2){background:#43282a;color:#f4c2bd}
+ #history .comparison-table .gameplay-changed td:nth-child(3){background:#263b2c;color:#c4efca}
+ @media(max-width:450px){#history .comparison-selectors{grid-template-columns:1fr}#history .comparison-table{font-size:.75rem}#history .comparison-table th,#history .comparison-table td{padding:.3rem}}
  @media(max-width:720px){#history{grid-template-columns:1fr}}
  @media(max-width:450px){#history .diff-row{grid-template-columns:1fr}}
  </style><style>.history-tech-note{grid-column:1/-1;color:#c5bdb1;font-size:.78rem}</style><style>
@@ -1452,10 +1466,66 @@
   return result;
  };
  window.bellaphoneGameplayChanges=changes;
+ const modes=document.createElement('div');
+ modes.className='comparison-modes';
+ const changedMode=document.createElement('button');
+ changedMode.type='button';changedMode.textContent='Changements uniquement';
+ const allMode=document.createElement('button');
+ allMode.type='button';allMode.textContent='Toutes les valeurs';
+ modes.append(changedMode,allMode);
+ const comparison=document.createElement('section');
+ comparison.className='comparison-values';
+ const selectors=document.createElement('div');
+ selectors.className='comparison-selectors';
+ const spellLabel=document.createElement('label');spellLabel.textContent='Sort';
+ const spellSelect=document.createElement('select');spellSelect.id='history-compare-spell';spellLabel.append(spellSelect);
+ const rankLabel=document.createElement('label');rankLabel.textContent='Rang';
+ const rankSelect=document.createElement('select');rankSelect.id='history-compare-rank';rankLabel.append(rankSelect);
+ selectors.append(spellLabel,rankLabel);
+ const comparisonTable=document.createElement('table');comparisonTable.className='comparison-table';
+ comparison.append(selectors,comparisonTable);
+ status.before(modes);
+ pane.before(comparison);
+ let viewMode='auto';
+ changedMode.addEventListener('click',()=>{viewMode='changes';render();});
+ allMode.addEventListener('click',()=>{viewMode='all';render();});
+ spellSelect.addEventListener('change',()=>{rankSelect.replaceChildren();renderValues();});
+ rankSelect.addEventListener('change',renderValues);
+ function renderValues(){
+  if(!latest)return;
+  const previous=snapshots[Number(picker.value)];
+  const left=new Map(previous.spells.map(spell=>[spell.id,spell]));
+  const right=new Map(latest.spells.map(spell=>[spell.id,spell]));
+  const selectedSpell=spellSelect.value;
+  spellSelect.replaceChildren(...[...new Set([...right.keys(),...left.keys()])].map(id=>new Option((right.get(id)||left.get(id)).name,id)));
+  if([...spellSelect.options].some(option=>option.value===selectedSpell))spellSelect.value=selectedSpell;
+  const a=left.get(spellSelect.value),b=right.get(spellSelect.value);
+  const selectedRank=rankSelect.value;
+  rankSelect.replaceChildren(...Array.from({length:Math.max(a?.grades.length||0,b?.grades.length||0)},(_,i)=>new Option('Rang '+(i+1),String(i))));
+  if([...rankSelect.options].some(option=>option.value===selectedRank))rankSelect.value=selectedRank;
+  const x=a?.grades[Number(rankSelect.value)],y=b?.grades[Number(rankSelect.value)];
+  comparisonTable.replaceChildren();
+  const head=comparisonTable.createTHead().insertRow();
+  for(const name of ['Caractéristique','Avant · '+previous.version,'Après · '+latest.version]){const cell=document.createElement('th');cell.scope='col';cell.textContent=name;head.append(cell);}
+  const body=comparisonTable.createTBody();
+  const row=(name,from,to)=>{if(!from&&!to)return;const tr=body.insertRow();if(from!==to)tr.className='gameplay-changed';const title=document.createElement('th');title.scope='row';title.textContent=name;tr.append(title);for(const value of [from,to])tr.insertCell().textContent=value||'—';};
+  row('Niveau d’obtention',x?.[0],y?.[0]);
+  const patterns=[['PA',/^\d+ PA$/],['Portée',/^Portée /],['Relance',/^Relance\s*:/],['Critique',/^Critique /],['Lancers par tour',/lancers? par tour$/],['Lancers par cible',/lancers? par cible$/],['Ligne de vue',/ligne de vue$/i]];
+  for(const [name,pattern] of patterns)row(name,x?.[1].filter(value=>pattern.test(value)).join('\n'),y?.[1].filter(value=>pattern.test(value)).join('\n'));
+  const other=grade=>grade?.[1].filter(value=>!patterns.some(([,pattern])=>pattern.test(value))).join('\n');
+  row('Autres conditions',other(x),other(y));
+  for(const [column,name] of [[2,'Effets'],[3,'Effets critiques']])row(name,x&&gameplayEffects(a,x[column]).join('\n'),y&&gameplayEffects(b,y[column]).join('\n'));
+ }
  function render(){
   if(!latest)return;
   const from=snapshots[Number(picker.value)];
   const diffs=changes(from,latest);
+  const showAll=viewMode==='all'||(viewMode==='auto'&&!diffs.length);
+  allMode.setAttribute('aria-pressed',String(showAll));
+  changedMode.setAttribute('aria-pressed',String(!showAll));
+  comparison.hidden=!showAll;
+  pane.hidden=showAll;
+  if(showAll)renderValues();
   pane.replaceChildren();
   status.textContent=label(from)+' → '+label(latest)+' · '+(diffs.length?diffs.length+' sort'+(diffs.length===1?' modifié':'s modifiés'):'aucun changement concret confirmé en jeu');
   summaryCounts.textContent='';
@@ -1506,9 +1576,10 @@
    }
    pane.append(details);
   }
-  diffToolbar.hidden=!diffs.length;
-  searchLabel.hidden=!diffs.length;
+  diffToolbar.hidden=showAll||!diffs.length;
+  searchLabel.hidden=showAll||!diffs.length;
   applyType();
+  if(showAll)filterResult.hidden=true;
   saveButton.textContent='Exporter le relevé de comparaison';
  }
  input.addEventListener('change',async()=>{
