@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { createHash } = require('node:crypto');
 
 const exec = promisify(execFile);
 const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
@@ -25,7 +26,6 @@ const auraLabels = {
   776: value => `+${value}% Érosion`,
 };
 const dispellable = { 1: 'dissipable', 2: 'retiré à la mort', 3: 'indissipable' };
-const fields = { diceNum: 'valeur minimale', diceSide: 'valeur maximale', value: 'valeur', duration: 'durée', dispellable: 'dissipation', targetMask: 'condition de cible', triggers: 'déclenchement', actionId: 'type d’effet' };
 
 async function download(version, file, directory) {
   const target = path.join(directory, `${version}-${file}`);
@@ -175,7 +175,7 @@ function auraLines(graph, spellId) {
   return rank.effects.Array.filter(effect => auraLabels[effect.actionId]).map(effect => {
     const target = effect.targetMask === 'c' ? 'Lanceur' : effect.targetMask.startsWith('g,') ? 'Alliés' : 'Ennemis';
     const value = effect.actionId === 786 ? effect.value : effect.diceNum;
-    return `${prefix}${target} : ${auraLabels[effect.actionId](value)} (${dispellable[effect.dispellable] || `dissipation ${effect.dispellable}`})`;
+    return `Aura · ${target} : ${auraLabels[effect.actionId](value)} (${dispellable[effect.dispellable] || 'dissipation inconnue'})`;
   });
 }
 
@@ -188,30 +188,26 @@ function changedFields(before, after, key = '') {
   return [key || '$presence'];
 }
 
-function valueAt(record, key) {
-  if (key === '$presence') return record ? 'présent' : 'absent';
-  if (key.endsWith('.$presence')) return valueAt(record, key.slice(0,-10)) === undefined ? 'absent' : 'présent';
-  return key.split('.').reduce((value, part) => value?.[part], record);
-}
-
-function changeLine(graph, spellId, rankId, field) {
-  const rank = graph.levels[rankId];
-  const spell = graph.spells[spellId];
-  const label = spell?.adminName || `Sort ${spellId}`;
-  const value = valueAt(rank, field);
-  const parts = field.split('.');
-  const property = parts.at(-1);
-  const effect = /^(effects|criticalEffect)\.Array\.(\d+)\./.exec(field);
-  const detail = effect ? `${effect[1] === 'criticalEffect' ? 'critique' : 'normal'} ${Number(effect[2]) + 1}` : field === '$presence' ? 'rang' : field;
-  const display = property === 'dispellable' ? dispellable[value] || value : value;
-  return `${prefix}${label} (${spellId}, rang ${rank?.grade ?? '?'}) · ${detail} · ${fields[property] || property} : ${display ?? 'absent'}`;
-}
-
-function related(rank, section, id) {
-  if (section === 'spells' || section === 'names') return rank.spellId === id;
-  if (section === 'definitions') return effects(rank).some(effect => effect.actionId === id);
-  if (section === 'states') return effects(rank).some(effect => ([950,951].includes(effect.actionId) && effect.value === id) || new RegExp(`(?:^|[, *])[eE]${id}(?!\\d)`).test(effect.targetMask));
-  return false;
+function indirectSignatures(graph, root, ranks) {
+  return ranks.map(reached => {
+    const groups = {};
+    for (const id of reached) {
+      const rank = graph.levels[id];
+      if (rank.spellId === root) continue;
+      const label = graph.spells[rank.spellId]?.adminName || 'Effet secondaire';
+      const aura = Object.values(auraSpells).includes(rank.spellId);
+      const detail = aura ? structuredClone(rank) : rank;
+      if (aura) for (const effect of detail.effects.Array) {
+        if (!auraLabels[effect.actionId]) continue;
+        delete effect.diceNum;
+        delete effect.value;
+        delete effect.dispellable;
+      }
+      const definitions = effects(rank).map(effect => graph.definitions[effect.actionId]);
+      (groups[label] ||= []).push({ rank: detail, spell: graph.spells[rank.spellId], definition: definitions });
+    }
+    return Object.fromEntries(Object.entries(groups).map(([label, records]) => [label, createHash('sha256').update(JSON.stringify(records, (key, value) => key === 'effectUid' ? undefined : value)).digest('hex')]));
+  });
 }
 
 async function main() {
@@ -292,24 +288,13 @@ async function main() {
     }
     for (const [i, snapshot] of snapshots.entries()) {
       const graph = graphs[i];
+      snapshot.indirectSummary = {};
       for (const spell of snapshot.spells) {
         const root = ids[spell.id];
+        snapshot.indirectSummary[spell.id] = indirectSignatures(graph, root, graph.roots[spell.id] || []);
         for (const [gradeIndex, grade] of spell.grades.entries()) {
-          for (const column of [2, 3]) grade[column] = grade[column].filter(line => !line.startsWith(prefix));
+          for (const column of [2, 3]) grade[column] = grade[column].filter(line => !line.startsWith(prefix) && !line.startsWith('Aura · '));
           grade[2].push(...auraLines(graph, root));
-          const reached = new Set(graph.roots[spell.id]?.[gradeIndex]);
-          for (const change of changes.values()) {
-            if (change.section) {
-              if (![...reached].some(id => related(graph.levels[id], change.section, change.id))) continue;
-              const label = change.section === 'definitions' ? 'Définition d’effet' : change.section === 'states' ? 'État' : 'Métadonnée du sort';
-              const value = valueAt(graph[change.section][change.id], change.field);
-              grade[2].push(`${prefix}${label} ${change.id} · ${change.field} : ${value ?? 'absent'}`);
-              continue;
-            }
-            if (!reached.has(change.rankId)) continue;
-            const column = change.field.startsWith('criticalEffect.') ? 3 : 2;
-            grade[column].push(changeLine(graph, change.spellId, change.rankId, change.field));
-          }
         }
       }
       console.log(`${snapshot.version} : ${Object.keys(graph.roots).length} sorts du catalogue, ${Object.keys(graph.spells).length} sorts avec dépendances, ${Object.keys(graph.levels).length} rangs.`);
