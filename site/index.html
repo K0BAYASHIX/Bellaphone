@@ -1893,13 +1893,12 @@
  actions.className='patch-header-actions';
  const shortcut=document.createElement('button');
  shortcut.type='button';
- shortcut.textContent='Voir les changements';
- shortcut.hidden=!count;
+ shortcut.textContent='Voir les versions';
  shortcut.addEventListener('click',()=>{
   main.querySelector('[data-view="historique"]').click();
-  const comparison=main.querySelector('#diff-results')?.closest('.history-box');
-  comparison?.scrollIntoView({block:'start'});
-  const title=comparison?.querySelector('h2');
+  const versions=main.querySelector('#history .timeline')?.closest('.history-box');
+  versions?.scrollIntoView({block:'start'});
+  const title=versions?.querySelector('h2');
   if(title){title.tabIndex=-1;title.focus({preventScroll:true});}
  });
  actions.append(shortcut);
